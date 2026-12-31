@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # GitHub 的机器上没有 Chrome 登录态
+      YT_DLP_COOKIES_FROM_BROWSER: none
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install dependencies
+        run: uv sync --locked --group dev
+
+      - name: Load cookies
+        env:
+          COOKIES: ${{ secrets.YT_DLP_COOKIES }}
+        run: |
+          if [ -n "$COOKIES" ]; then
+            printf '%s\n' "$COOKIES" > "$RUNNER_TEMP/cookies.txt"
+            echo "YT_DLP_COOKIES=$RUNNER_TEMP/cookies.txt" >> "$GITHUB_ENV"
+          else
+            echo "未设置 YT_DLP_COOKIES。B 站字幕接口会要求登录，相关真实测试会失败。"
+          fi
+
+      - name: Run real tests
+        run: uv run pytest

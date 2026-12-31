@@ -89,7 +89,9 @@ curl http://127.0.0.1:8000/downloads/<id>
 ## 行为说明
 
 - 文件名为 `标题 [视频ID].mp4`。同名文件已存在时直接复用，所以调高 `YT_DLP_MAX_RES` 后要先删掉旧文件再下载。
-- 有人工字幕时下载全部人工字幕；没有人工字幕时，下载原始语言的自动字幕。字幕转成 `.srt`，文件名形如 `标题 [视频ID].ja-orig.srt`。B 站弹幕不下载。视频已经在本地时，再次下载仍会补上缺失的字幕。
+- 字幕只保留原版语言，翻译轨不下载。字幕转成 `.srt`，文件名形如 `标题 [视频ID].ja-orig.srt`。B 站弹幕不下载。视频已经在本地时，再次下载仍会补上缺失的字幕，并去掉以前留下的翻译字幕。
+- YouTube 用原声音轨或 `-orig` 自动字幕判断原片语言。有同语言的上传字幕时用上传字幕，否则用该语言的 `-orig` 自动字幕。
+- B 站 AI 字幕里，语音识别原文会留下，机器翻译会丢掉。同语言的人工字幕优先于 AI 字幕。只有多语人工字幕、又没有 AI 原文轨时，接口不标明原片语言，这时不下载字幕。
 - 最多同时下载 3 个，其余排队。
 - 下载中的文件放在保存目录的 `.tmp` 里，完成后才移出来，所以保存目录里的都是完整文件。
 - 任务记录只在内存里，重启后清空，已下载的文件不受影响。
@@ -104,3 +106,13 @@ curl http://127.0.0.1:8000/downloads/<id>
 **B 站报 `HTTP Error 412`**：触发了 B 站风控，通常是短时间请求太多。等一会儿再试，或换一个网络出口。
 
 **YouTube 突然解析失败**：多半是站点改版，升级 yt-dlp：`uv lock --upgrade-package yt-dlp && uv sync`。
+
+## 测试
+
+```bash
+uv run pytest
+```
+
+`tests/test_ytdlp_contract.py` 会访问 YouTube 和 B 站，确认字幕筛选依赖的字段还在：`-orig`、原声音轨的 `language_preference`，以及 B 站字幕的 `lan`、`type`、`ai_type`。这些字段变了，测试会失败。
+
+GitHub Actions 使用官方的 `ubuntu-latest` runner，跑的也是这套真实测试，不用 mock。runner 上没有 Chrome，工作流会设置 `YT_DLP_COOKIES_FROM_BROWSER=none`。B 站字幕需要登录，把 Netscape 格式的 cookies 文件内容存进仓库 secret `YT_DLP_COOKIES`。没有这个 secret 时，B 站字幕测试会失败。来自 fork 的 pull request 读不到这个 secret。

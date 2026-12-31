@@ -1,35 +1,46 @@
+import json
 import os
 import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
 
+from yt.subtitles import (
+    original_language,
+    select_bilibili_subtitles,
+    select_youtube_subtitles,
+)
+
 SUPPORTED_DOMAINS = ("youtube.com", "youtu.be", "bilibili.com", "b23.tv")
-# 弹幕和直播聊天不是字幕
-_SKIP_SUB_LANGS = {"danmaku", "live_chat"}
 _SUBTITLE_EXTS = {".srt", ".vtt", ".ass"}
 
 Mode = Literal["video", "audio"]
 
 
 class _YoutubeDL(yt_dlp.YoutubeDL):
-    """有人工字幕时下载全部人工字幕；否则只下载原始语言的自动字幕。"""
+    """只下载原版语言字幕。"""
+
+    def process_video_result(self, info_dict, download=True):
+        # process_subtitles 拿不到完整 info，原片语言要从这里的音轨读取
+        self._subtitle_info = info_dict
+        return super().process_video_result(info_dict, download=download)
 
     def process_subtitles(self, video_id, normal_subtitles, automatic_captions):
-        manual = {
-            lang: tracks
-            for lang, tracks in (normal_subtitles or {}).items()
-            if lang not in _SKIP_SUB_LANGS
-        }
-        automatic = {}
-        if not manual:
-            automatic = {
-                lang: tracks
-                for lang, tracks in (automatic_captions or {}).items()
-                if lang.endswith("-orig")
-            }
+        info = getattr(self, "_subtitle_info", None) or {}
+        if _is_bilibili(info):
+            manual = select_bilibili_subtitles(
+                normal_subtitles, _bilibili_subtitle_tracks(self, info)
+            )
+            automatic = {}
+        else:
+            manual, automatic = select_youtube_subtitles(
+                normal_subtitles,
+                automatic_captions,
+                original_language({**info, "automatic_captions": automatic_captions}),
+            )
         return super().process_subtitles(video_id, manual, automatic)
 
 
@@ -115,18 +126,84 @@ def download(
             info = _resolve_single_video(ydl, url)
             info = ydl.process_ie_result(info, download=True)
             media = Path(info["requested_downloads"][0]["filepath"])
-            return info["title"], media, _subtitle_files(media)
+            selected = set(info.get("requested_subtitles") or {})
+            return info["title"], media, _subtitle_files(media, selected)
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def _subtitle_files(media: Path) -> list[Path]:
+def _subtitle_files(media: Path, languages: set[str] | None = None) -> list[Path]:
+    """返回该视频的字幕。languages 给定时，删掉这次没有选中的旧字幕。"""
+    found: list[Path] = []
     prefix = f"{media.stem}."
-    return sorted(
-        path
-        for path in media.parent.iterdir()
-        if path.name.startswith(prefix) and path.suffix.lower() in _SUBTITLE_EXTS
-    )
+    for path in media.parent.iterdir():
+        if not path.name.startswith(prefix) or path.suffix.lower() not in _SUBTITLE_EXTS:
+            continue
+        lang = path.name[len(prefix) : -len(path.suffix)]
+        if languages is not None and lang not in languages:
+            path.unlink()
+            continue
+        found.append(path)
+    return sorted(found)
+
+
+def _is_bilibili(info: dict[str, Any]) -> bool:
+    key = f"{info.get('extractor_key') or ''} {info.get('extractor') or ''}".lower()
+    return "bili" in key
+
+
+def _bilibili_subtitle_tracks(
+    ydl: yt_dlp.YoutubeDL, info: dict[str, Any]
+) -> list[dict[str, Any]] | None:
+    """读取 B 站字幕轨的 type 和 ai_type。yt-dlp 的字幕结果里没有这两项。"""
+    url = info.get("webpage_url") or info.get("original_url") or ""
+    if "/bangumi/" in url:
+        return None
+    bvid = _bilibili_bvid(info, url)
+    if not bvid:
+        return None
+    try:
+        view = _read_json(ydl, f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}")
+        data = view["data"]
+        part = _bilibili_part(info, url)
+        pages = data.get("pages") or []
+        cid = pages[part - 1]["cid"] if pages else data["cid"]
+        player = _read_json(
+            ydl,
+            "https://api.bilibili.com/x/player/wbi/v2"
+            f"?aid={data['aid']}&cid={cid}",
+        )
+        return list(((player.get("data") or {}).get("subtitle") or {}).get("subtitles") or [])
+    except Exception:
+        # 读不到标记时，由筛选逻辑只保留能确定不是翻译的字幕
+        return None
+
+
+def _bilibili_bvid(info: dict[str, Any], url: str) -> str | None:
+    for value in (info.get("id"), url):
+        if not value:
+            continue
+        text = str(value)
+        start = text.upper().find("BV")
+        if start >= 0:
+            return text[start : start + 12]
+    return None
+
+
+def _bilibili_part(info: dict[str, Any], url: str) -> int:
+    query_part = parse_qs(urlparse(url).query).get("p", [None])[-1]
+    if query_part and str(query_part).isdigit():
+        return int(query_part)
+    video_id = str(info.get("id") or "")
+    if "_p" in video_id:
+        suffix = video_id.rsplit("_p", 1)[-1]
+        if suffix.isdigit():
+            return int(suffix)
+    return 1
+
+
+def _read_json(ydl: yt_dlp.YoutubeDL, url: str) -> dict[str, Any]:
+    return json.loads(ydl.urlopen(url).read())
 
 
 def _resolve_single_video(ydl: yt_dlp.YoutubeDL, url: str) -> dict[str, Any]:
