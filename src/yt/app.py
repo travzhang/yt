@@ -40,6 +40,7 @@ class Job(BaseModel):
     progress: float = 0
     title: str | None = None
     file: str | None = None
+    subtitles: list[str] = []
     error: str | None = None
 
 
@@ -70,7 +71,7 @@ def run_job(job: Job) -> None:
 
     job.status = "downloading"
     try:
-        title, file = download(
+        title, file, subtitles = download(
             job.url, job.mode, DOWNLOAD_DIR, DOWNLOAD_DIR / ".tmp" / job.id, on_progress
         )
     except Exception as e:
@@ -80,6 +81,7 @@ def run_job(job: Job) -> None:
     else:
         job.title = title
         job.file = str(file)
+        job.subtitles = [str(path) for path in subtitles]
         job.progress = 100
         job.status = "done"
 

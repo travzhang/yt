@@ -7,8 +7,30 @@ from typing import Any, Literal
 import yt_dlp
 
 SUPPORTED_DOMAINS = ("youtube.com", "youtu.be", "bilibili.com", "b23.tv")
+# 弹幕和直播聊天不是字幕
+_SKIP_SUB_LANGS = {"danmaku", "live_chat"}
+_SUBTITLE_EXTS = {".srt", ".vtt", ".ass"}
 
 Mode = Literal["video", "audio"]
+
+
+class _YoutubeDL(yt_dlp.YoutubeDL):
+    """有人工字幕时下载全部人工字幕；否则只下载原始语言的自动字幕。"""
+
+    def process_subtitles(self, video_id, normal_subtitles, automatic_captions):
+        manual = {
+            lang: tracks
+            for lang, tracks in (normal_subtitles or {}).items()
+            if lang not in _SKIP_SUB_LANGS
+        }
+        automatic = {}
+        if not manual:
+            automatic = {
+                lang: tracks
+                for lang, tracks in (automatic_captions or {}).items()
+                if lang.endswith("-orig")
+            }
+        return super().process_subtitles(video_id, manual, automatic)
 
 
 class UnsupportedVideoError(Exception):
@@ -41,6 +63,10 @@ def _build_options() -> dict[Mode, dict[str, Any]]:
         "--abort-on-error",  # CLI 默认只打印下载错误，这里需要抛出异常
         "--write-thumbnail",
         "--convert-thumbnails", "jpg",
+        "--write-subs",
+        "--write-auto-subs",
+        "--sub-langs", "all",
+        "--convert-subs", "srt",
         "--quiet",
         "--no-progress",
         "--color", "never",
@@ -70,8 +96,8 @@ def download(
     dest_dir: Path,
     temp_dir: Path,
     on_progress: Callable[[dict[str, Any]], None],
-) -> tuple[str, Path]:
-    """下载单个视频到 dest_dir，返回 (标题, 文件路径)。
+) -> tuple[str, Path, list[Path]]:
+    """下载单个视频到 dest_dir，返回 (标题, 文件路径, 字幕路径)。
 
     temp_dir 必须每次调用独占：同一视频并发下载时，yt-dlp 的 .part 文件名相同，会互相写坏。
     """
@@ -85,12 +111,22 @@ def download(
         if cookie_file := options.get("cookiefile"):
             # yt-dlp 退出时会回写 cookies 文件，并发任务共用一个文件会互相覆盖
             options["cookiefile"] = shutil.copy(cookie_file, temp_dir / "cookies.txt")
-        with yt_dlp.YoutubeDL(options) as ydl:
+        with _YoutubeDL(options) as ydl:
             info = _resolve_single_video(ydl, url)
             info = ydl.process_ie_result(info, download=True)
-            return info["title"], Path(info["requested_downloads"][0]["filepath"])
+            media = Path(info["requested_downloads"][0]["filepath"])
+            return info["title"], media, _subtitle_files(media)
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _subtitle_files(media: Path) -> list[Path]:
+    prefix = f"{media.stem}."
+    return sorted(
+        path
+        for path in media.parent.iterdir()
+        if path.name.startswith(prefix) and path.suffix.lower() in _SUBTITLE_EXTS
+    )
 
 
 def _resolve_single_video(ydl: yt_dlp.YoutubeDL, url: str) -> dict[str, Any]:

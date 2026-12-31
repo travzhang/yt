@@ -53,6 +53,7 @@ curl http://127.0.0.1:8000/downloads/<id>
 | `progress` | 当前流的下载百分比。视频流和音频流分开下载，所以会从 0 到 100 走两遍     |
 | `title`    | 视频标题，完成后才有                                                     |
 | `file`     | 文件的绝对路径，完成后才有                                               |
+| `subtitles` | 已保存的字幕文件绝对路径。没有字幕时为空列表                             |
 | `error`    | 失败原因                                                                 |
 
 支持 `youtube.com`、`youtu.be`、`bilibili.com`、`b23.tv` 及其子域名的单个视频。播放列表、合集、频道和直播会失败并给出原因；其他站点返回 422。
@@ -77,7 +78,7 @@ curl http://127.0.0.1:8000/downloads/<id>
 | ------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `video` | `-S res:720,vcodec:h264,acodec:aac,ext:mp4 -f bv*+ba/b --merge-output-format mp4`                  | mp4，优先 H.264/AAC，QuickTime 可直接打开  |
 | `audio` | `-f bestaudio/best --extract-audio --audio-format mp3`                                             | mp3                                        |
-| 通用    | `--no-playlist --write-thumbnail --convert-thumbnails jpg`                                         | 同名 `.jpg` 封面                           |
+| 通用    | `--no-playlist --write-thumbnail --convert-thumbnails jpg --write-subs --write-auto-subs --sub-langs all --convert-subs srt` | 同名 `.jpg` 封面；有字幕时再写同名 `.srt` |
 
 与 worker 的差异：
 
@@ -88,6 +89,7 @@ curl http://127.0.0.1:8000/downloads/<id>
 ## 行为说明
 
 - 文件名为 `标题 [视频ID].mp4`。同名文件已存在时直接复用，所以调高 `YT_DLP_MAX_RES` 后要先删掉旧文件再下载。
+- 有人工字幕时下载全部人工字幕；没有人工字幕时，下载原始语言的自动字幕。字幕转成 `.srt`，文件名形如 `标题 [视频ID].ja-orig.srt`。B 站弹幕不下载。视频已经在本地时，再次下载仍会补上缺失的字幕。
 - 最多同时下载 3 个，其余排队。
 - 下载中的文件放在保存目录的 `.tmp` 里，完成后才移出来，所以保存目录里的都是完整文件。
 - 任务记录只在内存里，重启后清空，已下载的文件不受影响。

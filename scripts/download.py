@@ -57,6 +57,8 @@ def main() -> None:
     if job["status"] == "failed":
         sys.exit(f"下载失败: {job['error']}")
     print(f"{job['title']}\n{job['file']}")
+    for subtitle in job.get("subtitles") or []:
+        print(subtitle)
 
 
 if __name__ == "__main__":
